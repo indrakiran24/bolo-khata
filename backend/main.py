@@ -1,3 +1,5 @@
+from pathlib import Path
+from fastapi.responses import FileResponse
 import os
 from datetime import date
 from typing import Literal, Optional
@@ -171,3 +173,11 @@ def summary(db: Session = Depends(get_db)):
     credit = sum(e.amount for e in today_entries if e.amount > 0)
     repaid = -sum(e.amount for e in today_entries if e.amount < 0)
     return {"credit": credit, "repaid": repaid}
+
+
+FRONTEND = Path(__file__).resolve().parent.parent / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def frontend():
+    return FileResponse(FRONTEND)
