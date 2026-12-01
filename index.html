@@ -45,6 +45,12 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 8px;
+      }
+      .hdr-right {
+        display: flex;
+        gap: 8px;
+        align-items: center;
       }
       h1 {
         font-size: 26px;
@@ -163,51 +169,91 @@
         border-radius: 6px;
         padding: 1px 6px;
       }
+      .auth-input {
+        display: block;
+        width: 100%;
+        margin: 8px 0;
+      }
+      #authMsg {
+        color: var(--r);
+        min-height: 22px;
+        font-size: 15px;
+      }
     </style>
   </head>
   <body>
     <main>
       <header>
         <h1>Bolo Khata</h1>
-        <select id="lang" aria-label="Language">
-          <option value="hi">हिन्दी</option>
-          <option value="te">తెలుగు</option>
-          <option value="en">English</option>
-        </select>
+        <div class="hdr-right">
+          <select id="lang" aria-label="Language">
+            <option value="hi">हिन्दी</option>
+            <option value="te">తెలుగు</option>
+            <option value="en">English</option>
+          </select>
+          <button class="btn hide" id="out">Logout</button>
+        </div>
       </header>
-      <button id="mic" aria-label="Tap and speak">🎤</button>
-      <div id="say">Tap the mic and say an entry.</div>
-      <div class="sm">Try saying</div>
-      <div id="chips" class="chips"></div>
-      <div id="conf" class="card hide">
-        <div id="confT" class="amt"></div>
-        <div class="sm" id="confS"></div>
-        <p>
-          <button class="btn p" id="yes">Save</button>
-          <button class="btn" id="no">Retry</button>
+
+      <div id="auth" class="card hide">
+        <b>Log in to your khata</b>
+        <div class="sm">
+          New here? Choose a username and a password (8+ characters) and tap
+          Register.
+        </div>
+        <input
+          id="user"
+          class="auth-input"
+          placeholder="Username"
+          autocomplete="username"
+        />
+        <input
+          id="pass"
+          class="auth-input"
+          type="password"
+          placeholder="Password"
+          autocomplete="current-password"
+        />
+        <div id="authMsg" role="alert"></div>
+        <button class="btn p" id="login">Login</button>
+        <button class="btn" id="register">Register</button>
+      </div>
+
+      <div id="app" class="hide">
+        <button id="mic" aria-label="Tap and speak">🎤</button>
+        <div id="say">Tap the mic and say an entry.</div>
+        <div class="sm">Try saying</div>
+        <div id="chips" class="chips"></div>
+        <div id="conf" class="card hide">
+          <div id="confT" class="amt"></div>
+          <div class="sm" id="confS"></div>
+          <p>
+            <button class="btn p" id="yes">Save</button>
+            <button class="btn" id="no">Retry</button>
+          </p>
+        </div>
+        <div id="pick" class="card hide">
+          <div class="sm">Which customer?</div>
+          <div id="pickB"></div>
+        </div>
+        <div class="card">
+          <div class="sm">Type instead</div>
+          <input
+            id="typed"
+            placeholder="Ramesh ne 200 ka udhaar liya"
+            style="width: 75%"
+          />
+          <button class="btn" id="go">Go</button>
+        </div>
+        <div class="card">
+          <b>Pending</b> <span class="sm" id="tot"></span>
+          <div id="list"></div>
+        </div>
+        <p class="sm">
+          <button class="btn" id="undo">Undo last</button>
+          <button class="btn" id="sum">Today's summary</button>
         </p>
       </div>
-      <div id="pick" class="card hide">
-        <div class="sm">Which customer?</div>
-        <div id="pickB"></div>
-      </div>
-      <div class="card">
-        <div class="sm">Type instead</div>
-        <input
-          id="typed"
-          placeholder="Ramesh ne 200 ka udhaar liya"
-          style="width: 75%"
-        />
-        <button class="btn" id="go">Go</button>
-      </div>
-      <div class="card">
-        <b>Pending</b> <span class="sm" id="tot"></span>
-        <div id="list"></div>
-      </div>
-      <p class="sm">
-        <button class="btn" id="undo">Undo last</button>
-        <button class="btn" id="sum">Today's summary</button>
-      </p>
     </main>
     <script>
       const $ = (id) => document.getElementById(id);
@@ -262,8 +308,87 @@
       let led = [];
       let pend = null;
 
-      async function api(path, options) {
-        const res = await fetch(path, options);
+      /* ---------- Login / token handling ---------- */
+      let token = null;
+      try {
+        token = localStorage.getItem("bk_token");
+      } catch (e) {}
+
+      function showAuth(msg) {
+        $("auth").classList.remove("hide");
+        $("app").classList.add("hide");
+        $("out").classList.add("hide");
+        $("authMsg").textContent = msg || "";
+      }
+      function showApp() {
+        $("auth").classList.add("hide");
+        $("app").classList.remove("hide");
+        $("out").classList.remove("hide");
+      }
+      function logout() {
+        token = null;
+        try {
+          localStorage.removeItem("bk_token");
+        } catch (e) {}
+        led = [];
+        pend = null;
+        render();
+        showAuth("");
+      }
+      async function authCall(path) {
+        const username = $("user").value.trim(),
+          password = $("pass").value;
+        if (!username || !password) {
+          $("authMsg").textContent = "Enter a username and password.";
+          return;
+        }
+        try {
+          const res = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password }),
+          });
+          if (res.status == 409) {
+            $("authMsg").textContent = "That username is taken. Try another.";
+            return;
+          }
+          if (res.status == 401) {
+            $("authMsg").textContent = "Wrong username or password.";
+            return;
+          }
+          if (res.status == 422) {
+            $("authMsg").textContent =
+              "Username: 3+ letters/numbers. Password: 8+ characters.";
+            return;
+          }
+          if (!res.ok) {
+            $("authMsg").textContent =
+              "Something went wrong. Please try again.";
+            return;
+          }
+          const data = await res.json();
+          token = data.token;
+          try {
+            localStorage.setItem("bk_token", token);
+          } catch (e) {}
+          $("pass").value = "";
+          $("authMsg").textContent = "";
+          showApp();
+          await loadLedger();
+        } catch (e) {
+          $("authMsg").textContent = "Could not reach the server.";
+        }
+      }
+
+      async function api(path, options = {}) {
+        const headers = Object.assign({}, options.headers || {});
+        if (token) headers["Authorization"] = "Bearer " + token;
+        const res = await fetch(path, Object.assign({}, options, { headers }));
+        if (res.status == 401) {
+          logout();
+          showAuth("Please log in.");
+          throw new Error("401");
+        }
         if (!res.ok) throw new Error("API " + res.status);
         return res.json();
       }
@@ -649,7 +774,8 @@
           clearPend();
           say(L().saved);
         } catch (e) {
-          say("Could not reach the server. Please try again.");
+          if (String(e.message) != "401")
+            say("Could not reach the server. Please try again.");
         }
       }
       async function undo() {
@@ -658,7 +784,7 @@
           await loadLedger();
           say(L().undo);
         } catch (e) {
-          say("Nothing to undo.");
+          if (String(e.message) != "401") say("Nothing to undo.");
         }
       }
       function summary() {
@@ -735,6 +861,9 @@
           if (rec === r0) rec = null;
         };
         r0.onerror = (e) => {
+          $("say").textContent = "Mic error: " + e.error;
+        };
+        r0.oldHandler = (e) => {
           say(
             e.error == "not-allowed"
               ? "Allow the microphone, or type below."
@@ -770,9 +899,20 @@
       $("undo").onclick = undo;
       $("sum").onclick = summary;
       $("lang").onchange = chips;
+      $("login").onclick = () => authCall("/auth/login");
+      $("register").onclick = () => authCall("/auth/register");
+      $("out").onclick = logout;
+      $("pass").onkeydown = (e) => {
+        if (e.key == "Enter") $("login").click();
+      };
       chips();
       render();
-      loadLedger().catch(() => say("Could not reach the server."));
+      if (token) {
+        showApp();
+        loadLedger().catch(() => {});
+      } else {
+        showAuth("");
+      }
     </script>
   </body>
 </html>

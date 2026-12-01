@@ -10,20 +10,30 @@ os.environ["DATABASE_URL"] = "sqlite:///./test_bolokhata.db"
 
 
 client = TestClient(app)
+AUTH = {}
+
+
+def register(username="shopkeeper", password="supersecret1"):
+    res = client.post("/auth/register",
+                      json={"username": username, "password": password})
+    assert res.status_code == 201
+    return {"Authorization": "Bearer " + res.json()["token"]}
 
 
 @pytest.fixture(autouse=True)
 def clean_db():
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
+    AUTH.clear()
+    AUTH.update(register())
     yield
 
 
-def add(name, amount, kind, due=None):
+def add(name, amount, kind, due=None, headers=None):
     body = {"name": name, "amount": amount, "type": kind}
     if due:
         body["due"] = due
-    return client.post("/entries", json=body)
+    return client.post("/entries", json=body, headers=headers or AUTH)
 
 
 # ---------- Parser tests ----------
@@ -70,7 +80,54 @@ def test_known_customer_is_matched():
     assert parse_name("lakshmi ne 50 diye", ["Lakshmi"]) == "Lakshmi"
 
 
-# ---------- API tests ----------
+# ---------- Login tests ----------
+
+def test_unauthenticated_requests_are_rejected():
+    assert client.get("/balances").status_code == 401
+    assert client.post(
+        "/entries", json={"name": "A", "amount": 1, "type": "credit"}).status_code == 401
+
+
+def test_invalid_token_is_rejected():
+    res = client.get(
+        "/balances", headers={"Authorization": "Bearer not-a-real-token"})
+    assert res.status_code == 401
+
+
+def test_duplicate_username_is_rejected():
+    res = client.post(
+        "/auth/register", json={"username": "SHOPKEEPER", "password": "anotherpass1"})
+    assert res.status_code == 409
+
+
+def test_short_password_is_rejected():
+    res = client.post("/auth/register",
+                      json={"username": "newshop", "password": "short"})
+    assert res.status_code == 422
+
+
+def test_login_success_and_token_works():
+    res = client.post(
+        "/auth/login", json={"username": "shopkeeper", "password": "supersecret1"})
+    assert res.status_code == 200
+    headers = {"Authorization": "Bearer " + res.json()["token"]}
+    assert client.get("/balances", headers=headers).status_code == 200
+
+
+def test_login_wrong_password_is_rejected():
+    res = client.post(
+        "/auth/login", json={"username": "shopkeeper", "password": "wrongpassword"})
+    assert res.status_code == 401
+
+
+def test_users_cannot_see_each_others_data():
+    other = register("othershop", "differentpass1")
+    add("Ramesh", 100, "credit")
+    assert client.get("/balances", headers=other).json() == []
+    assert len(client.get("/balances", headers=AUTH).json()) == 1
+
+
+# ---------- Ledger API tests ----------
 
 def test_health():
     assert client.get("/health").json() == {"status": "ok"}
@@ -78,7 +135,7 @@ def test_health():
 
 def test_create_entry_and_balance():
     assert add("Ramesh", 200, "credit").status_code == 201
-    rows = client.get("/balances").json()
+    rows = client.get("/balances", headers=AUTH).json()
     assert len(rows) == 1
     assert rows[0]["name"] == "Ramesh"
     assert rows[0]["balance"] == 200
@@ -87,19 +144,20 @@ def test_create_entry_and_balance():
 def test_repayment_reduces_balance():
     add("Ramesh", 450, "credit")
     add("Ramesh", 100, "repaid")
-    assert client.get("/balances/Ramesh").json()["balance"] == 350
+    assert client.get("/balances/Ramesh",
+                      headers=AUTH).json()["balance"] == 350
 
 
 def test_fully_repaid_customer_disappears():
     add("Ramesh", 200, "credit")
     add("Ramesh", 200, "repaid")
-    assert client.get("/balances").json() == []
+    assert client.get("/balances", headers=AUTH).json() == []
 
 
 def test_names_are_case_insensitive():
     add("Ramesh", 100, "credit")
     add("ramesh", 50, "credit")
-    rows = client.get("/balances").json()
+    rows = client.get("/balances", headers=AUTH).json()
     assert len(rows) == 1
     assert rows[0]["balance"] == 150
 
@@ -109,20 +167,22 @@ def test_overdue_customer_is_flagged():
     tomorrow = (date.today() + timedelta(days=1)).isoformat()
     add("Lakshmi", 900, "credit", due=yesterday)
     add("Suresh", 200, "credit", due=tomorrow)
-    names = [row["name"] for row in client.get("/overdue").json()]
+    names = [row["name"]
+             for row in client.get("/overdue", headers=AUTH).json()]
     assert names == ["Lakshmi"]
 
 
 def test_undo_removes_last_entry():
     add("Ramesh", 200, "credit")
     add("Suresh", 300, "credit")
-    assert client.delete("/entries/last").status_code == 200
-    names = [row["name"] for row in client.get("/balances").json()]
+    assert client.delete("/entries/last", headers=AUTH).status_code == 200
+    names = [row["name"]
+             for row in client.get("/balances", headers=AUTH).json()]
     assert names == ["Ramesh"]
 
 
 def test_undo_on_empty_returns_404():
-    assert client.delete("/entries/last").status_code == 404
+    assert client.delete("/entries/last", headers=AUTH).status_code == 404
 
 
 def test_zero_amount_is_rejected():
@@ -134,18 +194,19 @@ def test_invalid_type_is_rejected():
 
 
 def test_unknown_customer_balance_is_zero():
-    assert client.get("/balances/Nobody").json()["balance"] == 0
+    assert client.get("/balances/Nobody", headers=AUTH).json()["balance"] == 0
 
 
 def test_todays_summary():
     add("Ramesh", 300, "credit")
     add("Ramesh", 100, "repaid")
-    assert client.get("/summary").json() == {"credit": 300, "repaid": 100}
+    assert client.get(
+        "/summary", headers=AUTH).json() == {"credit": 300, "repaid": 100}
 
 
 def test_parse_endpoint():
     result = client.post(
-        "/parse", json={"text": "Ramesh ne 200 ka udhaar liya"}).json()
+        "/parse", json={"text": "Ramesh ne 200 ka udhaar liya"}, headers=AUTH).json()
     assert result["name"] == "Ramesh"
     assert result["amount"] == 200
     assert result["type"] == "credit"
